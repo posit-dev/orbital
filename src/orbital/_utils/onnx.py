@@ -1,7 +1,7 @@
 import typing
 
 import onnx
-import onnx.helper
+import onnx.numpy_helper
 
 ListVariableTypes = typing.Union[list[int], list[float], list[str]]
 VariableTypes = typing.Union[float, int, str, ListVariableTypes]
@@ -9,8 +9,7 @@ VariableTypes = typing.Union[float, int, str, ListVariableTypes]
 
 def get_initializer_data(var: onnx.TensorProto) -> VariableTypes:
     """Given a constant initializer, return its value"""
-    attr_name = onnx.helper.tensor_dtype_to_field(var.data_type)
-    values = list(getattr(var, attr_name))
+    values = onnx.numpy_helper.to_array(var).ravel().tolist()
     dimensions = getattr(var, "dims", None)
 
     if not dimensions and len(values) == 1:

@@ -1911,12 +1911,11 @@ class TestDivTranslator:
         with pytest.raises(ValueError, match="operands must be numeric values"):
             translator.process()
 
-    def test_div_by_divisor_without_float_data(self):
-        """Test DivTranslator rejects a divisor that provides no values."""
+    def test_div_by_divisor_in_raw_data(self):
+        """Test DivTranslator divides by a divisor stored in raw_data."""
         import numpy as np
 
-        # PyTorch-exported models store the payload in raw_data instead of
-        # float_data, so such a divisor reaches the translator with no values.
+        # PyTorch-exported models store the payload in raw_data instead of float_data.
         divisor = onnx.numpy_helper.from_array(
             np.array([2.0], dtype=np.float32), name="div_value"
         )
@@ -1943,8 +1942,11 @@ class TestDivTranslator:
             table, graph.node[0], variables, self.optimizer, TranslationOptions()
         )
 
-        with pytest.raises(ValueError, match="must contain only one value"):
-            translator.process()
+        translator.process()
+
+        result = variables.peek_variable("output")
+        backend = ibis.duckdb.connect()
+        assert list(backend.execute(result)) == [5.0, 10.0]
 
     def test_div_group_of_one_column_by_constant(self):
         """Test DivTranslator keeps the group identity of a single column group."""

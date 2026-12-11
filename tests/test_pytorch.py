@@ -1,4 +1,5 @@
 import builtins
+import sys
 
 import duckdb
 import numpy as np
@@ -16,19 +17,37 @@ FEATURES = {
 }
 
 
+def block_torch(monkeypatch, error):
+    """Make importing torch raise ``error`` and force the lazy pytorch import to re-run."""
+    real_import = builtins.__import__
+
+    def blocked_import(name, *args, **kwargs):
+        if name == "torch":
+            raise error
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", blocked_import)
+    # Force the lazy import to re-run even if torch was already loaded.
+    monkeypatch.delitem(sys.modules, "orbital._pytorch", raising=False)
+    monkeypatch.delattr(orbital, "_pytorch", raising=False)
+
+
 class TestParsePytorchModel:
     def test_without_torch(self, monkeypatch):
         """A clear error suggests the pytorch extra when torch is missing."""
-        real_import = builtins.__import__
-
-        def block_torch(name, *args, **kwargs):
-            if name == "torch":
-                raise ImportError("No module named 'torch'")
-            return real_import(name, *args, **kwargs)
-
-        monkeypatch.setattr(builtins, "__import__", block_torch)
+        block_torch(
+            monkeypatch, ModuleNotFoundError("No module named 'torch'", name="torch")
+        )
         with pytest.raises(ImportError, match=r"orbital\[pytorch\]"):
             orbital.parse_pytorch_model(object(), FEATURES)
+
+    def test_with_broken_torch(self, monkeypatch):
+        """An installed but failing torch surfaces its own error, not the install hint."""
+        error = ModuleNotFoundError("No module named 'sympy'", name="sympy")
+        block_torch(monkeypatch, error)
+        with pytest.raises(ModuleNotFoundError) as exc:
+            orbital.parse_pytorch_model(object(), FEATURES)
+        assert exc.value is error
 
     def test_matches_torch_predictions(self):
         torch = pytest.importorskip("torch")

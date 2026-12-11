@@ -5,10 +5,12 @@ import numpy as np
 import pandas as pd
 import pytest
 from sklearn.compose import ColumnTransformer
-from sklearn.datasets import make_classification
+from sklearn.datasets import load_breast_cancer, make_classification
 from sklearn.ensemble import (
     GradientBoostingClassifier,
     GradientBoostingRegressor,
+    HistGradientBoostingClassifier,
+    HistGradientBoostingRegressor,
     RandomForestClassifier,
 )
 from sklearn.model_selection import train_test_split
@@ -216,6 +218,68 @@ class TestTreeBasedPipelines:
         np.testing.assert_allclose(
             sql_results["variable"].to_numpy(),
             sklearn_preds.flatten(),
+            rtol=1e-4,
+            atol=1e-4,
+        )
+
+    def test_hist_gradient_boosting_classifier_with_nulls(
+        self, db_connection, separate_trees
+    ):
+        """NULL features follow the missing-value branch chosen by the model."""
+        conn, dialect = db_connection
+        X, y = load_breast_cancer(return_X_y=True, as_frame=True)
+        X.columns = [f"f{i}" for i in range(X.shape[1])]
+        X = X.mask(np.random.default_rng(0).random(X.shape) < 0.1)
+
+        sklearn_pipeline = Pipeline(
+            [("classifier", HistGradientBoostingClassifier(max_iter=5, max_depth=3))]
+        )
+        sklearn_pipeline.fit(X, y)
+
+        features = {fname: types.DoubleColumnType() for fname in X.columns}
+        parsed_pipeline = orbital.parse_pipeline(sklearn_pipeline, features=features)
+        sql = orbital.export_sql(
+            "data", parsed_pipeline, dialect=dialect, separate_trees=separate_trees
+        )
+        sql_results = execute_sql(sql, conn, dialect, X)
+
+        np.testing.assert_array_equal(
+            sql_results["output_label"].to_numpy(), sklearn_pipeline.predict(X)
+        )
+        sklearn_proba = sklearn_pipeline.predict_proba(X)
+        for index, class_label in enumerate(sklearn_pipeline.classes_):
+            np.testing.assert_allclose(
+                sql_results[f"output_probability.{class_label}"].to_numpy(),
+                sklearn_proba[:, index],
+                rtol=1e-4,
+                atol=1e-4,
+            )
+
+    def test_hist_gradient_boosting_regressor_with_nulls(
+        self, diabetes_data, db_connection, separate_trees
+    ):
+        """NULL features follow the missing-value branch chosen by the model."""
+        df, feature_names = diabetes_data
+        conn, dialect = db_connection
+        X = df[feature_names].mask(
+            np.random.default_rng(0).random((len(df), len(feature_names))) < 0.1
+        )
+
+        sklearn_pipeline = Pipeline(
+            [("regressor", HistGradientBoostingRegressor(max_iter=5, max_depth=3))]
+        )
+        sklearn_pipeline.fit(X, df["target"])
+
+        features = {fname: types.DoubleColumnType() for fname in feature_names}
+        parsed_pipeline = orbital.parse_pipeline(sklearn_pipeline, features=features)
+        sql = orbital.export_sql(
+            "data", parsed_pipeline, dialect=dialect, separate_trees=separate_trees
+        )
+        sql_results = execute_sql(sql, conn, dialect, X)
+
+        np.testing.assert_allclose(
+            sql_results["variable"].to_numpy(),
+            sklearn_pipeline.predict(X),
             rtol=1e-4,
             atol=1e-4,
         )

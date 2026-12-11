@@ -3811,6 +3811,51 @@ class TestTreeEnsembleRegressorTranslator:
         predictions = list(backend.execute(result))
         assert predictions == [15.0, 25.0, 15.0]
 
+    def test_missing_value_tracks_true_per_tree(self):
+        """Each tree routes NULL by its own nodes_missing_value_tracks_true flags."""
+        from onnx import helper, TensorProto
+        from orbital.translation.steps.trees.regressor import (
+            TreeEnsembleRegressorTranslator,
+        )
+
+        table = ibis.memtable({"X": [0.3, 0.7, None]})
+
+        # Two trees splitting on X <= 0.5: NULL goes "false" in tree 0, "true" in tree 1.
+        node = helper.make_node(
+            op_type="TreeEnsembleRegressor",
+            inputs=["X"],
+            outputs=["Y"],
+            domain="ai.onnx.ml",
+            nodes_treeids=[0, 0, 0, 1, 1, 1],
+            nodes_nodeids=[0, 1, 2, 0, 1, 2],
+            nodes_featureids=[0, 0, 0, 0, 0, 0],
+            nodes_modes=["BRANCH_LEQ", "LEAF", "LEAF"] * 2,
+            nodes_values=[0.5, 0.0, 0.0] * 2,
+            nodes_truenodeids=[1, 0, 0] * 2,
+            nodes_falsenodeids=[2, 0, 0] * 2,
+            nodes_missing_value_tracks_true=[0, 0, 0, 1, 0, 0],
+            target_treeids=[0, 0, 1, 1],
+            target_nodeids=[1, 2, 1, 2],
+            target_weights=[1.0, 2.0, 10.0, 20.0],
+        )
+
+        X = helper.make_tensor_value_info("X", TensorProto.FLOAT, [None])
+        Y = helper.make_tensor_value_info("Y", TensorProto.FLOAT, [None])
+
+        graph = helper.make_graph([node], "test", [X], [Y])
+        model = helper.make_model(graph)
+
+        variables = GraphVariables(table, model.graph)
+
+        translator = TreeEnsembleRegressorTranslator(
+            table, model.graph.node[0], variables, self.optimizer, TranslationOptions()
+        )
+        translator.process()
+
+        backend = ibis.duckdb.connect()
+        predictions = list(backend.execute(variables.peek_variable("Y")))
+        assert predictions == [11.0, 22.0, 12.0]
+
     def test_regression_base_values_applied(self):
         """Test TreeEnsembleRegressor correctly applies base_values."""
         from onnx import helper, TensorProto

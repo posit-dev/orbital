@@ -53,9 +53,6 @@ class TreeEnsembleRegressorTranslator(Translator):
             # BRANCH node, should return a CASE statement
             condition = condition_creator.create_condition(node)
 
-            if node["missing_tracks_true"]:
-                raise NotImplementedError("Missing value tracks true not supported")
-
             true_val = build_tree_value(node["true"])
             false_val = build_tree_value(node["false"])
             case_expr = optimizer.fold_case(

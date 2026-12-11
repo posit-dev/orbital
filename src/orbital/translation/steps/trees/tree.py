@@ -3,6 +3,7 @@
 import typing
 
 import ibis
+import numpy as np
 from ibis.expr.operations import Literal
 
 from ...translator import Translator
@@ -22,6 +23,35 @@ def folded_to_constant(expr: ibis.Expr) -> bool:
     :param expr: The vote or tree expression to inspect
     """
     return isinstance(expr.op(), Literal)
+
+
+def float32_split_threshold(threshold: float, mode: str) -> float:
+    """Double threshold that splits double values as ONNX splits them in float32.
+
+    ONNX compares ``float32(x)`` with the float32 threshold ``t``. A double
+    such as 19.65 is larger than ``t = float32(19.65)`` but rounds to it, so
+    ``x <= t`` would send it down the wrong branch. The returned bound is the
+    largest double rounding to ``t`` or below (for ``<=`` and ``>``) or the
+    smallest double rounding to ``t`` or above (for ``<`` and ``>=``).
+    Float32 inputs compare the same against ``t`` and against the bound.
+
+    :param threshold: The float32 split threshold stored in the ONNX node
+    :param mode: The ONNX branch mode of the node
+    """
+    t = np.float32(threshold)
+    if mode in ("BRANCH_LEQ", "BRANCH_GT"):
+        above = np.nextafter(t, np.float32(np.inf))
+        bound = (np.float64(t) + np.float64(above)) / 2
+        if np.float32(bound) > t:
+            bound = np.nextafter(bound, -np.inf)
+    elif mode in ("BRANCH_LT", "BRANCH_GTE"):
+        below = np.nextafter(t, np.float32(-np.inf))
+        bound = (np.float64(below) + np.float64(t)) / 2
+        if np.float32(bound) < t:
+            bound = np.nextafter(bound, np.inf)
+    else:
+        return threshold
+    return float(bound)
 
 
 class BranchConditionCreator:
@@ -102,7 +132,7 @@ class BranchConditionCreator:
                 continue
 
             feature_expr = self._ordered_features[feature_id]
-            threshold_expr = ibis.literal(threshold)
+            threshold_expr = ibis.literal(float32_split_threshold(threshold, mode))
             raw_condition = self._condition_expression(
                 feature_expr, threshold_expr, mode
             )

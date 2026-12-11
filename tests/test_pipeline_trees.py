@@ -1,3 +1,5 @@
+import operator
+
 import duckdb
 import numpy as np
 import pandas as pd
@@ -16,6 +18,7 @@ from sklearn.tree import DecisionTreeClassifier, DecisionTreeRegressor
 
 import orbital
 from orbital import types
+from orbital.translation.steps.trees.tree import float32_split_threshold
 from orbital_testing_helpers import execute_sql, tree_columns
 
 
@@ -690,6 +693,48 @@ class TestTreePostTransformations:
             sklearn_predictions,
             err_msg="Multi-class GBM: Predictions don't match sklearn",
         )
+
+
+@pytest.mark.parametrize(
+    "dtype,column_type",
+    [(np.float64, types.DoubleColumnType()), (np.float32, types.FloatColumnType())],
+)
+def test_value_equal_to_float32_threshold(db_connection, dtype, column_type):
+    """A value that rounds to the float32 threshold takes the true branch.
+
+    The model splits at float32(19.65) = 19.649999618530273. The double 19.65
+    is larger than that, but the model compares it as float32, so it goes left.
+    """
+    conn, dialect = db_connection
+    model = DecisionTreeRegressor(max_depth=1).fit([[19.0], [20.3]], [0.0, 1.0])
+    data = pd.DataFrame({"x": np.array([19.0, 19.65, 20.3], dtype=dtype)})
+
+    parsed_pipeline = orbital.parse_pipeline(
+        Pipeline([("tree", model)]), features={"x": column_type}
+    )
+    sql = orbital.export_sql("data", parsed_pipeline, dialect=dialect)
+    sql_results = execute_sql(sql, conn, dialect, data)
+
+    np.testing.assert_array_equal(model.predict(data), [0.0, 0.0, 1.0])
+    np.testing.assert_array_equal(sql_results.values.flatten(), [0.0, 0.0, 1.0])
+
+
+@pytest.mark.parametrize("threshold", [19.65, 1.5, -2.25, 1e-30])
+@pytest.mark.parametrize(
+    "mode,compare",
+    [
+        ("BRANCH_LEQ", operator.le),
+        ("BRANCH_LT", operator.lt),
+        ("BRANCH_GTE", operator.ge),
+        ("BRANCH_GT", operator.gt),
+    ],
+)
+def test_float32_split_threshold(threshold, mode, compare):
+    """Doubles around the adjusted threshold split as they would in float32."""
+    float32_threshold = np.float32(threshold)
+    bound = float32_split_threshold(float(float32_threshold), mode)
+    for value in (np.nextafter(bound, -np.inf), bound, np.nextafter(bound, np.inf)):
+        assert compare(value, bound) == compare(np.float32(value), float32_threshold)
 
 
 class TestSeparateTreesColumnLayout:

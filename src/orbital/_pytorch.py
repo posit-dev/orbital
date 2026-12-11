@@ -2,31 +2,22 @@
 
 from typing import cast
 
+import onnx as _onnx
 import torch
 
-from .ast import EnsureConcatenatedInputs, ParsedPipeline
+from .ast import EnsureConcatenatedInputs
 from .types import FeaturesTypes
 
 
 def parse_pytorch_model(
     model: torch.nn.Module, features: FeaturesTypes
-) -> ParsedPipeline:
-    """Parse a PyTorch model into a [orbital.ast.ParsedPipeline][].
+) -> _onnx.ModelProto:
+    """Convert a PyTorch model into an ONNX model.
 
-    :param model: The trained PyTorch model to parse
-    :param features: Mapping of column names to their [orbital.types.ColumnType][] objects
+    :param model: The trained PyTorch model to convert
+    :param features: Mapping of the non passthrough column names to their [orbital.types.ColumnType][] objects
     """
-    non_passthrough_features = {
-        fname: ftype for fname, ftype in features.items() if not ftype.is_passthrough
-    }
-
-    if not non_passthrough_features:
-        raise ValueError(
-            "All provided features are passthrough. "
-            "The model would not do anything useful."
-        )
-
-    concatenated_inputs = EnsureConcatenatedInputs(non_passthrough_features)
+    concatenated_inputs = EnsureConcatenatedInputs(features)
     # A neural network consumes a single input tensor, so mixed feature
     # types cannot be concatenated. Raises a clear error on mixed types.
     concatenated_inputs.uniform_type()
@@ -38,11 +29,11 @@ def parse_pytorch_model(
     # torch defaults.
     param = next(model.parameters(), None)
     if param is None:
-        dummy_input = torch.zeros(1, len(non_passthrough_features))
+        dummy_input = torch.zeros(1, len(features))
     else:
         dummy_input = torch.zeros(
             1,
-            len(non_passthrough_features),
+            len(features),
             dtype=param.dtype,
             device=param.device,
         )
@@ -82,5 +73,4 @@ def parse_pytorch_model(
 
     # The network expects a single concatenated tensor, while SQL provides
     # individual columns. Inject a Concat step to bridge the two.
-    onnx_model = concatenated_inputs.inject_concat_step(onnx_model)
-    return ParsedPipeline._from_onnx_model(onnx_model, features)
+    return concatenated_inputs.inject_concat_step(onnx_model)

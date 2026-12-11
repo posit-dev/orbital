@@ -64,6 +64,10 @@ def guess_datatypes(dataframe: typing.Any) -> FeaturesTypes:
         # Easiest way to ensure compatibility with Polars, Pandas and PyArrow.
         dataframe = dataframe.to_pandas()
 
+    if hasattr(dataframe, "to_frame"):
+        # A Series is a single column dataframe.
+        dataframe = dataframe.to_frame()
+
     if not hasattr(dataframe, "dtypes"):
         raise ValueError("Unable to guess types of dataframe")
 

@@ -1,4 +1,4 @@
-"""Translate scikit-learn models to an intermediate represetation.
+"""Translate trained models to an intermediate representation.
 
 The IR is what will be processed to generate the SQL queries.
 """
@@ -20,7 +20,7 @@ log = logging.getLogger(__name__)
 
 
 class ParsedPipeline:
-    """An intermediate representation of a scikit-learn pipeline.
+    """An intermediate representation of a trained pipeline.
 
     This object can be converted to a SQL query and run on a database.
     It can also be saved and loaded back in binary format for the sake
@@ -146,12 +146,18 @@ def parse_pipeline(
     """
     try:
         from . import _sklearn
-    except ImportError as err:
+    except ModuleNotFoundError as err:
+        # Only a missing framework deserves the install hint, an installed
+        # but broken one must surface its own error.
+        if err.name not in ("sklearn", "skl2onnx"):
+            raise
         raise ImportError(
             "scikit-learn is required to parse scikit-learn pipelines. "
             "Install it with: pip install orbital[sklearn]"
         ) from err
-    return _sklearn.parse_pipeline(pipeline, features)
+    non_passthrough_features = _without_passthrough(features)
+    onnx_model = _sklearn.parse_pipeline(pipeline, non_passthrough_features)
+    return ParsedPipeline._from_onnx_model(onnx_model, features)
 
 
 def parse_pytorch_model(
@@ -181,16 +187,22 @@ def parse_pytorch_model(
     """
     try:
         from . import _pytorch
-    except ImportError as err:
+    except ModuleNotFoundError as err:
+        # Only a missing framework deserves the install hint, an installed
+        # but broken one must surface its own error.
+        if err.name != "torch":
+            raise
         raise ImportError(
             "PyTorch is required to parse PyTorch models. "
             "Install it with: pip install orbital[pytorch]"
         ) from err
-    return _pytorch.parse_pytorch_model(model, features)
+    non_passthrough_features = _without_passthrough(features)
+    onnx_model = _pytorch.parse_pytorch_model(model, non_passthrough_features)
+    return ParsedPipeline._from_onnx_model(onnx_model, features)
 
 
 class EnsureConcatenatedInputs:
-    """Handle ONNX input tensor requirements for scikit-learn pipelines and PyTorch models.
+    """Handle ONNX input tensor requirements for pipelines that start with a model.
 
     Models (as opposed to transformers) consume a single "input" tensor, while
     SQL provides individual columns. This class provides the logic to:
@@ -291,3 +303,19 @@ class UnsupportedFormatVersion(Exception):
     """
 
     pass
+
+
+def _without_passthrough(features: FeaturesTypes) -> FeaturesTypes:
+    """Return the features the model consumes, which excludes the passthrough ones.
+
+    :param features: Mapping of column names to their [orbital.types.ColumnType][] objects
+    """
+    non_passthrough_features = {
+        fname: ftype for fname, ftype in features.items() if not ftype.is_passthrough
+    }
+    if not non_passthrough_features:
+        raise ValueError(
+            "All provided features are passthrough. "
+            "The model would not do anything useful."
+        )
+    return non_passthrough_features

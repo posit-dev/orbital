@@ -51,7 +51,9 @@ Repository = "https://github.com/posit-dev/orbital"
 
 [project.optional-dependencies]
 sklearn = [
-  "scikit-learn",
+  # scikit-learn 1.10 breaks `import skl2onnx` 1.20: cannot import name
+  # 'PassiveAggressiveClassifier' from 'sklearn.linear_model'.
+  "scikit-learn>=1.4.2,<1.10",
   "skl2onnx~=1.20.0",
 ]
 pytorch = [

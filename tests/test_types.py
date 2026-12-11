@@ -27,6 +27,16 @@ class TestDataTypesGuessing:
         df = pl.DataFrame(self.DF_DATA)
         assert types.guess_datatypes(df) == self.EXPECTED_TYPES
 
+    def test_from_pandas_series(self):
+        assert types.guess_datatypes(pd.Series([1.0], name="s")) == {
+            "s": types.DoubleColumnType()
+        }
+
+    def test_from_polars_series(self):
+        assert types.guess_datatypes(pl.Series("s", [1.0])) == {
+            "s": types.DoubleColumnType()
+        }
+
     def test_from_pyarrow(self):
         df = pa.table(self.DF_DATA)
         assert types.guess_datatypes(df) == self.EXPECTED_TYPES

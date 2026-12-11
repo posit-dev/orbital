@@ -1911,12 +1911,11 @@ class TestDivTranslator:
         with pytest.raises(ValueError, match="operands must be numeric values"):
             translator.process()
 
-    def test_div_by_divisor_without_float_data(self):
-        """Test DivTranslator rejects a divisor that provides no values."""
+    def test_div_by_divisor_in_raw_data(self):
+        """Test DivTranslator divides by a divisor stored in raw_data."""
         import numpy as np
 
-        # PyTorch-exported models store the payload in raw_data instead of
-        # float_data, so such a divisor reaches the translator with no values.
+        # PyTorch-exported models store the payload in raw_data instead of float_data.
         divisor = onnx.numpy_helper.from_array(
             np.array([2.0], dtype=np.float32), name="div_value"
         )
@@ -1943,8 +1942,11 @@ class TestDivTranslator:
             table, graph.node[0], variables, self.optimizer, TranslationOptions()
         )
 
-        with pytest.raises(ValueError, match="must contain only one value"):
-            translator.process()
+        translator.process()
+
+        result = variables.peek_variable("output")
+        backend = ibis.duckdb.connect()
+        assert list(backend.execute(result)) == [5.0, 10.0]
 
     def test_div_group_of_one_column_by_constant(self):
         """Test DivTranslator keeps the group identity of a single column group."""
@@ -3808,6 +3810,51 @@ class TestTreeEnsembleRegressorTranslator:
         backend = ibis.duckdb.connect()
         predictions = list(backend.execute(result))
         assert predictions == [15.0, 25.0, 15.0]
+
+    def test_missing_value_tracks_true_per_tree(self):
+        """Each tree routes NULL by its own nodes_missing_value_tracks_true flags."""
+        from onnx import helper, TensorProto
+        from orbital.translation.steps.trees.regressor import (
+            TreeEnsembleRegressorTranslator,
+        )
+
+        table = ibis.memtable({"X": [0.3, 0.7, None]})
+
+        # Two trees splitting on X <= 0.5: NULL goes "false" in tree 0, "true" in tree 1.
+        node = helper.make_node(
+            op_type="TreeEnsembleRegressor",
+            inputs=["X"],
+            outputs=["Y"],
+            domain="ai.onnx.ml",
+            nodes_treeids=[0, 0, 0, 1, 1, 1],
+            nodes_nodeids=[0, 1, 2, 0, 1, 2],
+            nodes_featureids=[0, 0, 0, 0, 0, 0],
+            nodes_modes=["BRANCH_LEQ", "LEAF", "LEAF"] * 2,
+            nodes_values=[0.5, 0.0, 0.0] * 2,
+            nodes_truenodeids=[1, 0, 0] * 2,
+            nodes_falsenodeids=[2, 0, 0] * 2,
+            nodes_missing_value_tracks_true=[0, 0, 0, 1, 0, 0],
+            target_treeids=[0, 0, 1, 1],
+            target_nodeids=[1, 2, 1, 2],
+            target_weights=[1.0, 2.0, 10.0, 20.0],
+        )
+
+        X = helper.make_tensor_value_info("X", TensorProto.FLOAT, [None])
+        Y = helper.make_tensor_value_info("Y", TensorProto.FLOAT, [None])
+
+        graph = helper.make_graph([node], "test", [X], [Y])
+        model = helper.make_model(graph)
+
+        variables = GraphVariables(table, model.graph)
+
+        translator = TreeEnsembleRegressorTranslator(
+            table, model.graph.node[0], variables, self.optimizer, TranslationOptions()
+        )
+        translator.process()
+
+        backend = ibis.duckdb.connect()
+        predictions = list(backend.execute(variables.peek_variable("Y")))
+        assert predictions == [11.0, 22.0, 12.0]
 
     def test_regression_base_values_applied(self):
         """Test TreeEnsembleRegressor correctly applies base_values."""

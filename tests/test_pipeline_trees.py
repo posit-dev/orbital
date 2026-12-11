@@ -1,3 +1,5 @@
+import operator
+
 import duckdb
 import numpy as np
 import pandas as pd
@@ -5,10 +7,12 @@ import pytest
 
 pytest.importorskip("sklearn")
 from sklearn.compose import ColumnTransformer
-from sklearn.datasets import make_classification
+from sklearn.datasets import load_breast_cancer, make_classification
 from sklearn.ensemble import (
     GradientBoostingClassifier,
     GradientBoostingRegressor,
+    HistGradientBoostingClassifier,
+    HistGradientBoostingRegressor,
     RandomForestClassifier,
 )
 from sklearn.model_selection import train_test_split
@@ -18,6 +22,7 @@ from sklearn.tree import DecisionTreeClassifier, DecisionTreeRegressor
 
 import orbital
 from orbital import types
+from orbital.translation.steps.trees.tree import float32_split_threshold
 from orbital_testing_helpers import execute_sql, tree_columns
 
 
@@ -215,6 +220,68 @@ class TestTreeBasedPipelines:
         np.testing.assert_allclose(
             sql_results["variable"].to_numpy(),
             sklearn_preds.flatten(),
+            rtol=1e-4,
+            atol=1e-4,
+        )
+
+    def test_hist_gradient_boosting_classifier_with_nulls(
+        self, db_connection, separate_trees
+    ):
+        """NULL features follow the missing-value branch chosen by the model."""
+        conn, dialect = db_connection
+        X, y = load_breast_cancer(return_X_y=True, as_frame=True)
+        X.columns = [f"f{i}" for i in range(X.shape[1])]
+        X = X.mask(np.random.default_rng(0).random(X.shape) < 0.1)
+
+        sklearn_pipeline = Pipeline(
+            [("classifier", HistGradientBoostingClassifier(max_iter=5, max_depth=3))]
+        )
+        sklearn_pipeline.fit(X, y)
+
+        features = {fname: types.DoubleColumnType() for fname in X.columns}
+        parsed_pipeline = orbital.parse_pipeline(sklearn_pipeline, features=features)
+        sql = orbital.export_sql(
+            "data", parsed_pipeline, dialect=dialect, separate_trees=separate_trees
+        )
+        sql_results = execute_sql(sql, conn, dialect, X)
+
+        np.testing.assert_array_equal(
+            sql_results["output_label"].to_numpy(), sklearn_pipeline.predict(X)
+        )
+        sklearn_proba = sklearn_pipeline.predict_proba(X)
+        for index, class_label in enumerate(sklearn_pipeline.classes_):
+            np.testing.assert_allclose(
+                sql_results[f"output_probability.{class_label}"].to_numpy(),
+                sklearn_proba[:, index],
+                rtol=1e-4,
+                atol=1e-4,
+            )
+
+    def test_hist_gradient_boosting_regressor_with_nulls(
+        self, diabetes_data, db_connection, separate_trees
+    ):
+        """NULL features follow the missing-value branch chosen by the model."""
+        df, feature_names = diabetes_data
+        conn, dialect = db_connection
+        X = df[feature_names].mask(
+            np.random.default_rng(0).random((len(df), len(feature_names))) < 0.1
+        )
+
+        sklearn_pipeline = Pipeline(
+            [("regressor", HistGradientBoostingRegressor(max_iter=5, max_depth=3))]
+        )
+        sklearn_pipeline.fit(X, df["target"])
+
+        features = {fname: types.DoubleColumnType() for fname in feature_names}
+        parsed_pipeline = orbital.parse_pipeline(sklearn_pipeline, features=features)
+        sql = orbital.export_sql(
+            "data", parsed_pipeline, dialect=dialect, separate_trees=separate_trees
+        )
+        sql_results = execute_sql(sql, conn, dialect, X)
+
+        np.testing.assert_allclose(
+            sql_results["variable"].to_numpy(),
+            sklearn_pipeline.predict(X),
             rtol=1e-4,
             atol=1e-4,
         )
@@ -692,6 +759,48 @@ class TestTreePostTransformations:
             sklearn_predictions,
             err_msg="Multi-class GBM: Predictions don't match sklearn",
         )
+
+
+@pytest.mark.parametrize(
+    "dtype,column_type",
+    [(np.float64, types.DoubleColumnType()), (np.float32, types.FloatColumnType())],
+)
+def test_value_equal_to_float32_threshold(db_connection, dtype, column_type):
+    """A value that rounds to the float32 threshold takes the true branch.
+
+    The model splits at float32(19.65) = 19.649999618530273. The double 19.65
+    is larger than that, but the model compares it as float32, so it goes left.
+    """
+    conn, dialect = db_connection
+    model = DecisionTreeRegressor(max_depth=1).fit([[19.0], [20.3]], [0.0, 1.0])
+    data = pd.DataFrame({"x": np.array([19.0, 19.65, 20.3], dtype=dtype)})
+
+    parsed_pipeline = orbital.parse_pipeline(
+        Pipeline([("tree", model)]), features={"x": column_type}
+    )
+    sql = orbital.export_sql("data", parsed_pipeline, dialect=dialect)
+    sql_results = execute_sql(sql, conn, dialect, data)
+
+    np.testing.assert_array_equal(model.predict(data), [0.0, 0.0, 1.0])
+    np.testing.assert_array_equal(sql_results.values.flatten(), [0.0, 0.0, 1.0])
+
+
+@pytest.mark.parametrize("threshold", [19.65, 1.5, -2.25, 1e-30])
+@pytest.mark.parametrize(
+    "mode,compare",
+    [
+        ("BRANCH_LEQ", operator.le),
+        ("BRANCH_LT", operator.lt),
+        ("BRANCH_GTE", operator.ge),
+        ("BRANCH_GT", operator.gt),
+    ],
+)
+def test_float32_split_threshold(threshold, mode, compare):
+    """Doubles around the adjusted threshold split as they would in float32."""
+    float32_threshold = np.float32(threshold)
+    bound = float32_split_threshold(float(float32_threshold), mode)
+    for value in (np.nextafter(bound, -np.inf), bound, np.nextafter(bound, np.inf)):
+        assert compare(value, bound) == compare(np.float32(value), float32_threshold)
 
 
 class TestSeparateTreesColumnLayout:

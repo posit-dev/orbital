@@ -3,6 +3,7 @@
 import typing
 
 import ibis
+import numpy as np
 from ibis.expr.operations import Literal
 
 from ...translator import Translator
@@ -22,6 +23,35 @@ def folded_to_constant(expr: ibis.Expr) -> bool:
     :param expr: The vote or tree expression to inspect
     """
     return isinstance(expr.op(), Literal)
+
+
+def float32_split_threshold(threshold: float, mode: str) -> float:
+    """Double threshold that splits double values as ONNX splits them in float32.
+
+    ONNX compares ``float32(x)`` with the float32 threshold ``t``. A double
+    such as 19.65 is larger than ``t = float32(19.65)`` but rounds to it, so
+    ``x <= t`` would send it down the wrong branch. The returned bound is the
+    largest double rounding to ``t`` or below (for ``<=`` and ``>``) or the
+    smallest double rounding to ``t`` or above (for ``<`` and ``>=``).
+    Float32 inputs compare the same against ``t`` and against the bound.
+
+    :param threshold: The float32 split threshold stored in the ONNX node
+    :param mode: The ONNX branch mode of the node
+    """
+    t = np.float32(threshold)
+    if mode in ("BRANCH_LEQ", "BRANCH_GT"):
+        above = np.nextafter(t, np.float32(np.inf))
+        bound = (np.float64(t) + np.float64(above)) / 2
+        if np.float32(bound) > t:
+            bound = np.nextafter(bound, -np.inf)
+    elif mode in ("BRANCH_LT", "BRANCH_GTE"):
+        below = np.nextafter(t, np.float32(-np.inf))
+        bound = (np.float64(below) + np.float64(t)) / 2
+        if np.float32(bound) < t:
+            bound = np.nextafter(bound, np.inf)
+    else:
+        return threshold
+    return float(bound)
 
 
 class BranchConditionCreator:
@@ -81,7 +111,7 @@ class BranchConditionCreator:
 
         raise NotImplementedError(f"Unsupported node mode: {mode}")
 
-    def _prepare_conditions(self) -> dict[tuple[int, str, float], ibis.Expr]:
+    def _prepare_conditions(self) -> dict[tuple[int, str, float, bool], ibis.Expr]:
         node_modes = typing.cast(list[str], self._translator._attributes["nodes_modes"])
         node_featureids = typing.cast(
             list[int], self._translator._attributes["nodes_featureids"]
@@ -89,23 +119,30 @@ class BranchConditionCreator:
         node_thresholds = typing.cast(
             list[float], self._translator._attributes["nodes_values"]
         )
+        node_missing_tracks_true = typing.cast(
+            list[int], self._translator._attributes["nodes_missing_value_tracks_true"]
+        ) or [0] * len(node_modes)
 
-        keys_to_preserve: dict[tuple[int, str, float], ibis.Expr] = {}
+        keys_to_preserve: dict[tuple[int, str, float, bool], ibis.Expr] = {}
 
-        for feature_id, mode, threshold in zip(
-            node_featureids, node_modes, node_thresholds
+        for feature_id, mode, threshold, missing_tracks_true in zip(
+            node_featureids, node_modes, node_thresholds, node_missing_tracks_true
         ):
             if mode == "LEAF":
                 continue
-            key = (feature_id, mode, threshold)
+            key = (feature_id, mode, threshold, bool(missing_tracks_true))
             if key in keys_to_preserve:
                 continue
 
             feature_expr = self._ordered_features[feature_id]
-            threshold_expr = ibis.literal(threshold)
+            threshold_expr = ibis.literal(float32_split_threshold(threshold, mode))
             raw_condition = self._condition_expression(
                 feature_expr, threshold_expr, mode
             )
+            if missing_tracks_true:
+                # A NULL feature makes the comparison NULL, which CASE WHEN
+                # treats as false, so flagged nodes route NULL explicitly.
+                raw_condition = raw_condition | feature_expr.isnull()
             named_expression = raw_condition.name(
                 self._translator.variable_unique_short_alias("cnc")
             )
@@ -119,7 +156,12 @@ class BranchConditionCreator:
 
     def create_condition(self, node: dict) -> ibis.Expr:
         """Return a preserved comparison expression for the given branch node."""
-        key = (node["feature_id"], node["mode"], node["treshold"])
+        key = (
+            node["feature_id"],
+            node["mode"],
+            node["treshold"],
+            node["missing_tracks_true"],
+        )
         return self._conditions[key]
 
 
@@ -151,7 +193,7 @@ def build_tree(translator: Translator) -> dict[int, dict[int, dict]]:
     )
     nodes_missing_value_tracks_true = typing.cast(
         list[int], translator._attributes["nodes_missing_value_tracks_true"]
-    )
+    ) or [0] * len(nodes_modes)
     node = translator._node
 
     # Assert a few things to ensure we don't ed up genearting a tree with wrong data
@@ -224,7 +266,16 @@ def build_tree(translator: Translator) -> dict[int, dict[int, dict]]:
 
     # Create all nodes for the trees
     trees: dict[int, dict[int, dict]] = {}
-    for tree_id, node_id, mode, true_id, false_id, threshold, feature_id in zip(
+    for (
+        tree_id,
+        node_id,
+        mode,
+        true_id,
+        false_id,
+        threshold,
+        feature_id,
+        missing_tracks_true,
+    ) in zip(
         nodes_treeids,
         nodes_nodeids,
         nodes_modes,
@@ -232,6 +283,7 @@ def build_tree(translator: Translator) -> dict[int, dict[int, dict]]:
         nodes_falsenodeids,
         nodes_thresholds,
         nodes_featureids,
+        nodes_missing_value_tracks_true,
     ):
         if tree_id not in trees:
             trees[tree_id] = {}
@@ -240,11 +292,7 @@ def build_tree(translator: Translator) -> dict[int, dict[int, dict]]:
             "id": (tree_id, node_id),
             "mode": mode,
             "feature_id": feature_id,
-            "missing_tracks_true": bool(
-                nodes_missing_value_tracks_true[node_id]
-                if nodes_missing_value_tracks_true
-                else 0
-            ),
+            "missing_tracks_true": bool(missing_tracks_true),
         }
         if mode == "LEAF":
             node_dict["weight"] = weights[(tree_id, node_id)]

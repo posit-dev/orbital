@@ -57,7 +57,7 @@ sklearn = [
   "skl2onnx~=1.20.0",
   # skl2onnx 1.20.0 writes booleans into the int missing-value flags of
   # HistGradientBoosting trees, which protobuf 7 rejects
-  "protobuf<7",
+  "protobuf<8",
 ]
 pytorch = [
   # torch 2.9 made the dynamo exporter the default, earlier releases are

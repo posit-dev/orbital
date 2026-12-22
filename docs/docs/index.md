@@ -2,14 +2,14 @@
 
 ![Orbital](images/orbital_logo.png){ align=left width=128 }
 
-Orbital lets you convert scikit-learn pipelines and PyTorch neural networks
-into pure SQL, allowing execution of machine learning models directly in
+Orbital lets you convert scikit-learn pipelines, PyTorch neural networks
+and XGBoost tree models into pure SQL, allowing execution of machine learning models directly in
 your database, without requiring a Python environment.
 
 ### Why Orbital?
 
 In regulated, secure, or resource-constrained environments, deploying Python code may be undesirable or even impossible. 
-Orbital provides a lightweight alternative: it translates trained sklearn pipelines and PyTorch models into SQL expressions that can be audited, 
+Orbital provides a lightweight alternative: it translates trained sklearn pipelines, PyTorch models and XGBoost models into SQL expressions that can be audited, 
 versioned, and executed entirely inside the database engine.
 
 This enables:
@@ -72,6 +72,8 @@ orbital currently supports the following models:
 -   Gradient Boosting Classifier
 -   Multi-Layer Perceptron (scikit-learn `MLPClassifier`/`MLPRegressor`)
 -   Neural Networks (PyTorch, feed-forward architectures)
+-   XGBoost tree models (`xgboost.Booster`, `XGBRegressor`, `XGBClassifier`,
+    `XGBRFRegressor`, `XGBRFClassifier`)
 
 Neural network support, for both frameworks, is limited to feed-forward
 architectures: convolutional, recurrent, attention, and embedding layers

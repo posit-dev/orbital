@@ -11,7 +11,8 @@ performed in sequence:
 
 When [orbital.parse_pipeline][] is invoked, the SciKit-Learn pipeline is parsed
 and converted to a tree of steps. PyTorch models can be parsed the same way
-with [orbital.parse_pytorch_model][]. Each step depends on some input variables,
+with [orbital.parse_pytorch_model][] and XGBoost models with
+[orbital.parse_xgboost_model][]. Each step depends on some input variables,
 some constants, emits one or more output variables and has attributes.
 
 ### Input Features
@@ -265,6 +266,94 @@ layer, followed by an activation (`ReLU`, `Sigmoid`, or `Tanh`), with
 This covers feed-forward (fully-connected) networks for regression, binary
 classification, and multiclass classification. Convolutional, recurrent,
 attention, and embedding layers are not supported.
+
+## XGBoost Models
+
+XGBoost tree models can be parsed through two interfaces, which both give the
+same predictions as XGBoost:
+
+- [orbital.parse_xgboost_model][] accepts a model trained with `xgboost.train`
+  (a `Booster`) or one of the estimators `XGBRegressor`, `XGBClassifier`,
+  `XGBRFRegressor` and `XGBRFClassifier`. It only requires `xgboost`, a
+  `Booster` does not need scikit-learn. The estimators do, as XGBoost itself
+  requires scikit-learn to create them.
+- [orbital.parse_pipeline][] accepts the estimators as the last step of a
+  scikit-learn `Pipeline`.
+
+Install it with `pip install orbital[xgboost]`, plus the `sklearn` extra to
+parse pipelines.
+
+### Supported Scope
+
+Predictions match XGBoost for regression, binary classification and multiclass
+classification, with probabilities, on `DOUBLE` and `REAL` columns, and for
+models trained on pandas or numpy data, with early stopping, or with `dart`.
+The supported tree boosters are `gbtree` and `dart`, with these objectives:
+
+- Regression: `reg:squarederror`, `reg:absoluteerror`, `reg:quantileerror`
+  (one quantile), `reg:logistic`, `count:poisson`, `reg:gamma`, `reg:tweedie`
+- Classification: `binary:logistic`, `multi:softprob`, `multi:softmax`
+
+Anything else is rejected when parsing, with an error naming what is not
+supported, instead of risking SQL that predicts differently. This includes:
+
+- `booster="gblinear"`, which is a linear model, not trees
+- multiple outputs: multi-output regression, multi-label, several quantiles
+  and `multi_strategy="multi_output_tree"`
+- categorical features (`enable_categorical`)
+- `XGBRanker`, ranking and survival objectives, and any other objective such
+  as `binary:logitraw` or `binary:hinge`
+- estimators with a `missing` value other than the default `NaN`
+- XGBoost estimators nested in other estimators, such as an inner `Pipeline` or
+  a meta-estimator
+
+### Missing Values
+
+Only SQL `NULL` is a missing value. A `NULL` feature follows the missing-value
+direction of each split, as XGBoost does for `NaN` in Python. `NaN` stored in a
+float column is not treated as missing, replace it with `NULL` before
+querying.
+
+### Features
+
+When the features go straight into the model, that is a `Booster`, a bare
+estimator or a `Pipeline` with only the estimator, they must all be of the
+same type, as the model consumes a single input tensor. Features must be
+provided in the order the model was trained on. When the model stores feature
+names, which happens when it was trained on a pandas DataFrame, the names must
+match too (a `.` in a trained name is provided as `_`, as orbital does not
+accept dots). A pipeline with preprocessing accepts mixed types, such as string
+columns for a `OneHotEncoder`.
+
+A pipeline that preprocesses the features before XGBoost must declare its
+numeric features as `DoubleColumnType`, which also works for `REAL` and integer
+columns. The SQL then matches `pipeline.predict(X.astype("float64"))` for the
+numeric columns of `X`. `predict()` on `float32` data, which is what a `REAL`
+column usually loads as, can differ for rows close to a split, because
+scikit-learn then rounds in `float32`. The preprocessing must not output a
+sparse matrix, because XGBoost reads the missing entries of a sparse matrix as
+missing values while SQL sees zeros. For a `ColumnTransformer` using a
+`OneHotEncoder` pass `sparse_threshold=0` and `sparse_output=False`, then fit
+the pipeline again.
+
+### Early Stopping
+
+An estimator predicts with the trees up to its `best_iteration`. A `Booster`
+predicts with all its trees, even after early stopping, so parsing a `Booster`
+matches `Booster.predict`. To restrict it to the best iteration, parse
+`booster[: booster.best_iteration + 1]`.
+
+### Classification Labels
+
+A `Booster` stores no class names, so a classifier returns the labels `0` to
+`n - 1`. `XGBClassifier` requires the same labels, encode string labels before
+fitting.
+
+### Precision
+
+XGBoost stores leaf values as `float32`, so SQL and XGBoost agree up to
+`float32` rounding, not bit for bit. Compare predictions with a tolerance, not
+for equality.
 
 ## SQL Size Expectations
 

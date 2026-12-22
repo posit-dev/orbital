@@ -6,6 +6,7 @@ import pytest
 
 from orbital.translate import TRANSLATORS
 from orbital.translation.steps.abs import AbsTranslator
+from orbital.translation.steps.exp import ExpTranslator
 from orbital.translation.steps.softmax import SoftmaxTranslator
 from orbital.translation.steps.imputer import ImputerTranslator
 from orbital.translation.steps.argmax import ArgMaxTranslator
@@ -6081,4 +6082,80 @@ class TestAbsTranslator:
         )
 
         with pytest.raises(ValueError, match="Abs: The first operand"):
+            translator.process()
+
+
+class TestExpTranslator:
+    optimizer = Optimizer(enabled=False)
+
+    def test_exp_single_input(self):
+        """Exp computes the exponential of a single column."""
+        import math
+
+        inputs = [0.0, 1.0, -2.0]
+        table = ibis.memtable({"input": inputs})
+        model = onnx.parser.parse_graph("""
+            agraph (float[N] input) => (float[N] output) {
+                output = Exp(input)
+            }
+        """)
+
+        variables = GraphVariables(table, model)
+        translator = ExpTranslator(
+            table, model.node[0], variables, self.optimizer, TranslationOptions()
+        )
+        translator.process()
+
+        assert "output" in variables
+        result = variables.peek_variable("output")
+        backend = ibis.duckdb.connect()
+        assert list(backend.execute(result)) == pytest.approx(
+            [math.exp(x) for x in inputs]
+        )
+
+    def test_exp_group_input(self):
+        """Exp applies element-wise to every column in a group."""
+        import math
+
+        table = ibis.memtable({"a": [0.0, 1.0], "b": [-1.0, 2.0]})
+        model = onnx.parser.parse_graph("""
+            agraph (float[N] input) => (float[N] output) {
+                output = Exp(input)
+            }
+        """)
+
+        variables = GraphVariables(ibis.memtable({"input": [1.0]}), model)
+        variables["input"] = NumericVariablesGroup({"a": table["a"], "b": table["b"]})
+
+        translator = ExpTranslator(
+            table, model.node[0], variables, self.optimizer, TranslationOptions()
+        )
+        translator.process()
+
+        assert "output" in variables
+        result = variables.peek_variable("output")
+        assert isinstance(result, ValueVariablesGroup)
+        backend = ibis.duckdb.connect()
+        assert list(backend.execute(result["a"])) == pytest.approx(
+            [math.exp(0.0), math.exp(1.0)]
+        )
+        assert list(backend.execute(result["b"])) == pytest.approx(
+            [math.exp(-1.0), math.exp(2.0)]
+        )
+
+    def test_exp_error_invalid_input_type(self):
+        """Exp raises an error for non-numeric input."""
+        table = ibis.memtable({"input": ["a", "b"]})
+        model = onnx.parser.parse_graph("""
+            agraph (string[N] input) => (string[N] output) {
+                output = Exp(input)
+            }
+        """)
+
+        variables = GraphVariables(table, model)
+        translator = ExpTranslator(
+            table, model.node[0], variables, self.optimizer, TranslationOptions()
+        )
+
+        with pytest.raises(ValueError, match="Exp: The first operand"):
             translator.process()

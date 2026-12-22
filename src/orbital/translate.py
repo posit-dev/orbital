@@ -15,6 +15,7 @@ from .translation.steps.arrayfeatureextractor import ArrayFeatureExtractorTransl
 from .translation.steps.cast import CastLikeTranslator, CastTranslator
 from .translation.steps.concat import ConcatTranslator, FeatureVectorizerTranslator
 from .translation.steps.div import DivTranslator
+from .translation.steps.exp import ExpTranslator
 from .translation.steps.gather import GatherTranslator
 from .translation.steps.identity import IdentityTranslator
 from .translation.steps.imputer import ImputerTranslator
@@ -58,6 +59,7 @@ TRANSLATORS: dict[str, type[Translator]] = {
     "MatMul": MatMulTranslator,
     "Add": AddTranslator,
     "Div": DivTranslator,
+    "Exp": ExpTranslator,
     "Gemm": GemmTranslator,
     "Mul": MulTranslator,
     "ReduceSum": ReduceSumTranslator,

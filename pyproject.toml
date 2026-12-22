@@ -67,6 +67,10 @@ pytorch = [
   "onnxscript>=0.5.7",
   "onnx-ir>=0.2",
 ]
+xgboost = [
+  # Earlier releases are not exercised, their saved model format differs.
+  "xgboost>=3.0",
+]
 test = [
   "pandas",
   "polars-lts-cpu",  # For testing we prefer compatibility over performance.
@@ -109,6 +113,7 @@ dev = [
     "psycopg2-binary",
     "orbital[sklearn]",
     "orbital[pytorch]",
+    "orbital[xgboost]",
 ]
 
 # Torch from PyPI ships multi-GB CUDA builds on Linux; this project never

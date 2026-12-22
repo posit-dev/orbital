@@ -52,7 +52,7 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       matrix:
-        extra: ["", "--extra sklearn", "--extra pytorch"]
+        extra: ["", "--extra sklearn", "--extra pytorch", "--extra xgboost"]
 
     steps:
       - name: Checkout repository

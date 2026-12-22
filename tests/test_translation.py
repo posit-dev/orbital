@@ -92,6 +92,48 @@ class TestTranslator:
 
 
 class TestTranslate:
+    def test_results_projection_renames_columns(self):
+        graph = onnx.parser.parse_graph("""
+            agraph (double[N,1] x, double[N,1] y) => (double[N,2] scores)
+            {
+                scores = Concat <axis: int = 1> (x, y)
+            }
+        """)
+        features = {
+            "x": types.DoubleColumnType(),
+            "y": types.DoubleColumnType(),
+            "id": types.Int64ColumnType(passthrough=True),
+        }
+        pipeline = ParsedPipeline._from_onnx_model(
+            onnx.helper.make_model(graph), features
+        )
+        backend = ibis.duckdb.connect()
+        table = backend.create_table(
+            "data", ibis.memtable({"x": [1.5], "y": [2.5], "id": [42]})
+        )
+        projection = orbital.ResultsProjection(
+            ["id"], rename={"scores.x": "prediction", "id": "row_id"}
+        )
+
+        result = orbital.translate(table, pipeline, projection)
+        expected = [{"prediction": 1.5, "scores.y": 2.5, "row_id": 42}]
+        assert result.columns == ("prediction", "scores.y", "row_id")
+        assert result.execute().to_dict("records") == expected
+
+        for optimize in (True, False):
+            sql = orbital.export_sql(
+                "data", pipeline, projection=projection, optimize=optimize
+            )
+            assert backend.sql(sql).execute().to_dict("records") == expected
+
+        with pytest.raises(
+            ValueError,
+            match=r"unselected columns: id\. Available columns: scores\.x, scores\.y$",
+        ):
+            orbital.translate(
+                table, pipeline, orbital.ResultsProjection(rename={"id": "row_id"})
+            )
+
     def test_deep_network_sql_scaling(self):
         """SQL for a multi-layer network stays small and correct."""
         import time

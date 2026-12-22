@@ -96,7 +96,7 @@ class ResultsProjection:
 
     This class is used to select the columns to be returned
     from the pipeline. It can be used to select specific
-    columns to include in the final result set.
+    columns to include in the final result set and rename them.
 
     It can also be used to skip the select step of columns
     from the pipeline.
@@ -105,11 +105,21 @@ class ResultsProjection:
     step entirely.
     """
 
-    def __init__(self, select: typing.Optional[list[str]] = None) -> None:
-        """
+    def __init__(
+        self,
+        select: typing.Optional[list[str]] = None,
+        *,
+        rename: typing.Optional[typing.Mapping[str, str]] = None,
+    ) -> None:
+        """Create the final column projection.
+
         :param select: A list of additional columns to be selected from the pipeline.
+        :param rename: Mapping from current column names to new names. Keys must
+            name a pipeline result or a column included in ``select``. Use the
+            full name for grouped outputs, such as ``output_probability.0``.
         """
         self._select = select or []
+        self._rename = dict(rename) if rename is not None else {}
         self._omit = False
 
     @classmethod
@@ -119,16 +129,22 @@ class ResultsProjection:
         projection._omit = True
         return projection
 
-    def _expand(self, results: typing.Iterable[str]) -> typing.Optional[list[str]]:
+    def _apply(self, table: ibis.Table, results: typing.Iterable[str]) -> ibis.Table:
         if self._omit:
-            return None
+            return table
 
-        def _emit_projection() -> typing.Generator[str, None, None]:
-            yield from results
-            for item in self._select:
-                yield item
+        columns = [*results, *self._select]
+        unselected = self._rename.keys() - set(columns)
+        if unselected:
+            names = ", ".join(sorted(unselected))
+            raise ValueError(
+                f"Cannot rename unselected columns: {names}. "
+                f"Available columns: {', '.join(columns)}"
+            )
 
-        return list(_emit_projection())
+        return table.select(
+            *(table[name].name(self._rename.get(name, name)) for name in columns)
+        )
 
 
 def translate(
@@ -198,10 +214,7 @@ def _projection_results(
         else:
             final_projections[key] = value
     query = table.mutate(**final_projections)
-    selection = projection._expand(final_projections.keys())
-    if selection is not None:
-        query = query.select(*selection)
-    return query
+    return projection._apply(query, final_projections)
 
 
 def _log_debug_start(translator: Translator, variables: GraphVariables) -> None:

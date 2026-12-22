@@ -126,7 +126,10 @@ class TestTranslate:
             )
             assert backend.sql(sql).execute().to_dict("records") == expected
 
-        with pytest.raises(ValueError, match="unselected columns: id"):
+        with pytest.raises(
+            ValueError,
+            match=r"unselected columns: id\. Available columns: scores\.x, scores\.y$",
+        ):
             orbital.translate(
                 table, pipeline, orbital.ResultsProjection(rename={"id": "row_id"})
             )

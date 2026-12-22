@@ -134,13 +134,13 @@ class ResultsProjection:
             return table
 
         columns = [*results, *self._select]
-        if not self._rename:
-            return table.select(*columns)
-
         unselected = self._rename.keys() - set(columns)
         if unselected:
             names = ", ".join(sorted(unselected))
-            raise ValueError(f"Cannot rename unselected columns: {names}")
+            raise ValueError(
+                f"Cannot rename unselected columns: {names}. "
+                f"Available columns: {', '.join(columns)}"
+            )
 
         return table.select(
             *(table[name].name(self._rename.get(name, name)) for name in columns)

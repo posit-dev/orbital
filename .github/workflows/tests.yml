@@ -15,6 +15,21 @@ jobs:
       matrix:
         python-version: ['3.10', '3.13', '3.14']
 
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_DB: orbitaltestdb
+          POSTGRES_USER: orbitaltestuser
+          POSTGRES_PASSWORD: orbitaltestpassword
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U orbitaltestuser -d orbitaltestdb"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
     steps:
       - name: Checkout repository
         uses: actions/checkout@v3
@@ -29,13 +44,6 @@ jobs:
       - name: Install dependencies
         run: |
           uv sync --dev
-
-      - name: Set up PostgreSQL
-        uses: harmon758/postgresql-action@v1
-        with:
-          postgresql db: orbitaltestdb
-          postgresql user: orbitaltestuser
-          postgresql password: orbitaltestpassword
 
       - name: Run Test Suite
         run: |

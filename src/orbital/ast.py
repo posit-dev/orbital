@@ -15,6 +15,7 @@ from .types import ColumnType, FeaturesTypes
 if TYPE_CHECKING:
     import sklearn.pipeline
     import torch
+    import xgboost
 
 log = logging.getLogger(__name__)
 
@@ -130,6 +131,7 @@ def parse_pipeline(
     Returns a [orbital.ast.ParsedPipeline][] object that can be converted to SQL queries.
 
     Requires scikit-learn, which can be installed with the ``orbital[sklearn]`` extra.
+    A pipeline can end with an XGBoost estimator, which also requires the ``orbital[xgboost]`` extra.
 
     :param pipeline: The fitted scikit-learn pipeline to parse
     :param features: Mapping of column names to their [orbital.types.ColumnType][] objects from the [orbital.types][] module
@@ -198,6 +200,55 @@ def parse_pytorch_model(
         ) from err
     non_passthrough_features = _without_passthrough(features)
     onnx_model = _pytorch.parse_pytorch_model(model, non_passthrough_features)
+    return ParsedPipeline._from_onnx_model(onnx_model, features)
+
+
+def parse_xgboost_model(
+    model: "xgboost.Booster | xgboost.XGBModel", features: FeaturesTypes
+) -> ParsedPipeline:
+    """Parse an XGBoost model into an intermediate representation.
+
+    Returns a [orbital.ast.ParsedPipeline][] object that can be converted to SQL queries.
+
+    Requires XGBoost, which can be installed with the ``orbital[xgboost]`` extra.
+    It does not require scikit-learn.
+
+    :param model: The trained ``xgboost.Booster``, or XGBRegressor, XGBClassifier, XGBRFRegressor or XGBRFClassifier, to parse
+    :param features: Mapping of column names to their [orbital.types.ColumnType][] objects from the [orbital.types][] module
+
+    ``features`` should be a mapping of column names that are the inputs of the
+    model to their types from the [orbital.types][] module, in the order the
+    model was trained on:
+
+    ```
+        {
+            "column_name": types.DoubleColumnType(),
+            "another_column": types.DoubleColumnType()
+        }
+    ```
+
+    As the model consumes a single input tensor, all features must be
+    of the same type.
+
+    A ``xgboost.Booster`` predicts with all its trees, even when it was
+    trained with early stopping, while the estimators only use the trees up to the
+    best iteration. To get the same predictions from a booster,
+    parse ``booster[: booster.best_iteration + 1]``.
+    A booster stores no class names, so a classifier returns the labels ``0`` to ``n - 1``.
+    """
+    try:
+        from . import _xgboost
+    except ModuleNotFoundError as err:
+        # Only a missing framework deserves the install hint, an installed
+        # but broken one must surface its own error.
+        if err.name != "xgboost":
+            raise
+        raise ImportError(
+            "XGBoost is required to parse XGBoost models. "
+            "Install it with: pip install orbital[xgboost]"
+        ) from err
+    non_passthrough_features = _without_passthrough(features)
+    onnx_model = _xgboost.parse_xgboost_model(model, non_passthrough_features)
     return ParsedPipeline._from_onnx_model(onnx_model, features)
 
 

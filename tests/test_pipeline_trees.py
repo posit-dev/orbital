@@ -9,21 +9,108 @@ pytest.importorskip("sklearn")
 from sklearn.compose import ColumnTransformer
 from sklearn.datasets import load_breast_cancer, make_classification
 from sklearn.ensemble import (
+    ExtraTreesClassifier,
+    ExtraTreesRegressor,
     GradientBoostingClassifier,
     GradientBoostingRegressor,
     HistGradientBoostingClassifier,
     HistGradientBoostingRegressor,
     RandomForestClassifier,
+    RandomForestRegressor,
 )
 from sklearn.model_selection import train_test_split
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import MinMaxScaler, OneHotEncoder, StandardScaler
-from sklearn.tree import DecisionTreeClassifier, DecisionTreeRegressor
+from sklearn.tree import (
+    DecisionTreeClassifier,
+    DecisionTreeRegressor,
+    ExtraTreeClassifier,
+    ExtraTreeRegressor,
+)
 
 import orbital
 from orbital import types
 from orbital.translation.steps.trees.tree import float32_split_threshold
 from orbital_testing_helpers import execute_sql, tree_columns
+
+BINARY_FRACTIONS = [0.9, 0.1]
+THREE_CLASS_FRACTIONS = [0.8, 0.15, 0.05]
+
+UNBALANCED_CLASSIFIERS = {
+    "decision_tree": lambda: DecisionTreeClassifier(max_depth=3, random_state=0),
+    "extra_tree": lambda: ExtraTreeClassifier(max_depth=3, random_state=0),
+    "random_forest": lambda: RandomForestClassifier(
+        n_estimators=5, max_depth=3, random_state=0
+    ),
+    "extra_trees": lambda: ExtraTreesClassifier(
+        n_estimators=5, max_depth=3, random_state=0
+    ),
+    "gradient_boosting": lambda: GradientBoostingClassifier(
+        n_estimators=5, max_depth=2, random_state=0
+    ),
+    "hist_gradient_boosting": lambda: HistGradientBoostingClassifier(
+        max_iter=5, max_depth=2, random_state=0
+    ),
+}
+
+UNBALANCED_CLASSIFIER_CASES = [
+    pytest.param(make_model, fractions, id=f"{name}-{len(fractions)}_classes")
+    for name, make_model in UNBALANCED_CLASSIFIERS.items()
+    for fractions in (BINARY_FRACTIONS, THREE_CLASS_FRACTIONS)
+] + [
+    pytest.param(
+        lambda: GradientBoostingClassifier(
+            n_estimators=5, max_depth=2, init="zero", random_state=0
+        ),
+        fractions,
+        id=f"gradient_boosting_zero_init-{len(fractions)}_classes",
+        marks=pytest.mark.xfail(
+            len(fractions) == 3,
+            raises=IndexError,
+            strict=True,
+            reason="The model has one base value for three classes, "
+            "and the export reads one per class",
+        ),
+    )
+    for fractions in (BINARY_FRACTIONS, THREE_CLASS_FRACTIONS)
+]
+
+UNBALANCED_REGRESSORS = [
+    pytest.param(
+        lambda: DecisionTreeRegressor(max_depth=3, random_state=0), id="decision_tree"
+    ),
+    pytest.param(
+        lambda: ExtraTreeRegressor(max_depth=3, random_state=0), id="extra_tree"
+    ),
+    pytest.param(
+        lambda: RandomForestRegressor(n_estimators=5, max_depth=3, random_state=0),
+        id="random_forest",
+    ),
+    pytest.param(
+        lambda: ExtraTreesRegressor(n_estimators=5, max_depth=3, random_state=0),
+        id="extra_trees",
+    ),
+    pytest.param(
+        lambda: GradientBoostingRegressor(n_estimators=5, max_depth=2, random_state=0),
+        id="gradient_boosting",
+    ),
+    pytest.param(
+        lambda: HistGradientBoostingRegressor(max_iter=5, max_depth=2, random_state=0),
+        id="hist_gradient_boosting",
+    ),
+    pytest.param(
+        lambda: HistGradientBoostingRegressor(
+            loss="poisson", max_iter=5, max_depth=2, random_state=0
+        ),
+        id="hist_gradient_boosting_poisson",
+        marks=pytest.mark.xfail(
+            raises=AssertionError,
+            strict=True,
+            reason="The SQL returns the raw score, without the exponential "
+            "of the poisson link",
+        ),
+    ),
+]
 
 
 # Run every tree-based test twice: once with the default single-sum tree
@@ -423,6 +510,62 @@ class TestTreeBasedPipelines:
                 rtol=0.15,  # Increased tolerance for rounding differences in probabilities
                 atol=0.15,  # Increased tolerance for rounding differences in probabilities
             )
+
+    @pytest.mark.parametrize("make_model,class_fractions", UNBALANCED_CLASSIFIER_CASES)
+    def test_unbalanced_classes(
+        self, db_connection, separate_trees, make_model, class_fractions
+    ):
+        """Skewed class frequencies shift the base values of the boosted models."""
+        conn, dialect = db_connection
+        rng = np.random.default_rng(0)
+        X = pd.DataFrame(rng.normal(size=(300, 4)), columns=list("abcd"))
+        score = X["a"] - X["c"] + rng.normal(scale=0.5, size=len(X))
+        y = np.digitize(score, np.quantile(score, np.cumsum(class_fractions)[:-1]))
+        pipeline = Pipeline([("model", make_model())]).fit(X, y)
+
+        parsed = orbital.parse_pipeline(
+            pipeline, {name: types.DoubleColumnType() for name in X.columns}
+        )
+        sql = orbital.export_sql(
+            "data", parsed, dialect=dialect, separate_trees=separate_trees
+        )
+        sql_results = execute_sql(sql, conn, dialect, X)
+
+        np.testing.assert_array_equal(
+            sql_results["output_label"].to_numpy(), pipeline.predict(X)
+        )
+        probabilities = pipeline.predict_proba(X)
+        for index, class_label in enumerate(pipeline.classes_):
+            np.testing.assert_allclose(
+                sql_results[f"output_probability.{class_label}"].to_numpy(),
+                probabilities[:, index],
+                rtol=1e-4,
+                atol=1e-5,
+            )
+
+    @pytest.mark.parametrize("make_model", UNBALANCED_REGRESSORS)
+    def test_skewed_target(self, db_connection, separate_trees, make_model):
+        """A long right tail moves the base value far from the typical target."""
+        conn, dialect = db_connection
+        rng = np.random.default_rng(0)
+        X = pd.DataFrame(rng.normal(size=(300, 4)), columns=list("abcd"))
+        y = np.exp(X["a"] - X["c"] + rng.normal(scale=0.5, size=len(X)))
+        pipeline = Pipeline([("model", make_model())]).fit(X, y)
+
+        parsed = orbital.parse_pipeline(
+            pipeline, {name: types.DoubleColumnType() for name in X.columns}
+        )
+        sql = orbital.export_sql(
+            "data", parsed, dialect=dialect, separate_trees=separate_trees
+        )
+        sql_results = execute_sql(sql, conn, dialect, X)
+
+        np.testing.assert_allclose(
+            sql_results["variable"].to_numpy(),
+            pipeline.predict(X),
+            rtol=1e-4,
+            atol=1e-5,
+        )
 
 
 @pytest.mark.parametrize("separate_trees", [False, True])

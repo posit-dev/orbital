@@ -14,7 +14,11 @@ PROJECT_ROOT = Path(__file__).parents[1]
 EXAMPLES_DIR = PROJECT_ROOT / "examples"
 DATA_HOME = Path(tempfile.gettempdir()) / "orbital-benchmark-data"
 EXAMPLE_FILES = sorted(
-    [*EXAMPLES_DIR.glob("pipeline_*.py"), *EXAMPLES_DIR.glob("pytorch_*.py")]
+    [
+        *EXAMPLES_DIR.glob("pipeline_*.py"),
+        *EXAMPLES_DIR.glob("pytorch_*.py"),
+        *EXAMPLES_DIR.glob("xgboost_*.py"),
+    ]
 )
 
 os.environ.update(

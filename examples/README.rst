@@ -16,6 +16,7 @@ scikit-learn (``pipeline_*.py``)
 - ``pipeline_boosted_tree_regressor.py`` -- Gradient Boosted Tree Regressor
 - ``pipeline_mlp_classifier.py`` -- MLP binary Classifier (``MLPClassifier``)
 - ``pipeline_mlp_regressor.py`` -- MLP Regressor (``MLPRegressor``, ``tanh`` activation)
+- ``pipeline_xgboost_classifier.py`` -- XGBoost multiclass Classifier (``XGBClassifier``) in a Pipeline
 
 PyTorch (``pytorch_*.py``)
 ---------------------------
@@ -23,6 +24,11 @@ PyTorch (``pytorch_*.py``)
 - ``pytorch_fraud_detector.py`` -- binary classification (fraud detection)
 - ``pytorch_maintenance_classifier.py`` -- multiclass classification (predictive maintenance)
 - ``pytorch_demand_regressor.py`` -- regression (demand forecasting)
+
+XGBoost (``xgboost_*.py``)
+---------------------------
+
+- ``xgboost_demand_regressor.py`` -- Booster trained with ``xgboost.train``, Poisson regression (demand forecasting)
 
 Other
 -----

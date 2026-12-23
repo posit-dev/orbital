@@ -1,7 +1,7 @@
 # orbital
 
-Convert SKLearn pipelines and PyTorch neural networks into SQL queries for
-execution in a database without the need for a Python environment.
+Convert SKLearn pipelines, PyTorch neural networks and XGBoost tree models
+into SQL queries for execution in a database without the need for a Python environment.
 
 See `examples` directory for [example pipelines](https://github.com/posit-dev/orbital/tree/main/examples) and [Documentation](https://posit-dev.github.io/orbital/)
 
@@ -23,8 +23,8 @@ Install orbital:
 $ pip install orbital[sklearn]
 ```
 
-A bare `pip install orbital` ships only the shared core; the `[sklearn]` and
-`[pytorch]` extras add support for the respective framework.
+A bare `pip install orbital` ships only the shared core; the `[sklearn]`,
+`[pytorch]` and `[xgboost]` extras add support for the respective framework.
 
 Prepare some data:
 
@@ -224,6 +224,72 @@ See [`examples/pytorch_fraud_detector.py`](https://github.com/posit-dev/orbital/
 for the full runnable version, with realistic synthetic data and a check
 against PyTorch's own predictions.
 
+## XGBoost Tree Models
+
+XGBoost models are converted with `orbital.parse_xgboost_model`, from a
+model trained with `xgboost.train` or with the scikit-learn style estimators
+(`XGBRegressor`, `XGBClassifier`, `XGBRFRegressor`, `XGBRFClassifier`):
+
+```bash
+$ pip install orbital[xgboost]
+```
+
+```python
+import numpy as np
+import pandas as pd
+import xgboost as xgb
+import orbital
+import orbital.types
+
+FEATURES = {
+    "price": orbital.types.DoubleColumnType(),
+    "promo": orbital.types.DoubleColumnType(),
+}
+
+# Train a tiny demand model: units sold depend on the price and on promotions
+rng = np.random.default_rng(0)
+X_train = pd.DataFrame(
+    {"price": rng.uniform(5, 50, 500), "promo": rng.binomial(1, 0.3, 500).astype(float)}
+)
+y_train = 100 - 1.5 * X_train["price"] + 30 * X_train["promo"] + rng.normal(0, 5, 500)
+
+booster = xgb.train({"max_depth": 3}, xgb.DMatrix(X_train, y_train), num_boost_round=50)
+```
+
+Convert it to orbital and generate the SQL:
+
+```python
+orbital_pipeline = orbital.parse_xgboost_model(booster, FEATURES)
+sql = orbital.export_sql("weekly_sales", orbital_pipeline, dialect="duckdb")
+```
+
+Run the SQL in DuckDB:
+
+```python
+import duckdb
+
+test_data = pd.DataFrame({"price": [10.0, 45.0], "promo": [1.0, 0.0]})
+duckdb.register("weekly_sales", test_data)
+print(duckdb.sql(sql).df())
+```
+
+The native interface only needs `xgboost`, scikit-learn is not required.
+The scikit-learn style estimators can be passed to
+`orbital.parse_xgboost_model` too, or be the last step of a scikit-learn
+pipeline given to `orbital.parse_pipeline` (this needs
+`pip install orbital[sklearn,xgboost]`).
+
+Only tree boosters (`gbtree` and `dart`) with numeric features and a single
+output are supported, for regression, binary classification and multiclass
+classification. Any other model is rejected with an error that names what is
+not supported. Only SQL `NULL` is a missing value: `NaN` stored in a float
+column is not handled, so replace it with `NULL`. See
+[Learn More](https://posit-dev.github.io/orbital/learnmore/#xgboost-models) for the details.
+
+See [`examples/xgboost_demand_regressor.py`](https://github.com/posit-dev/orbital/blob/main/examples/xgboost_demand_regressor.py)
+for the native interface and [`examples/pipeline_xgboost_classifier.py`](https://github.com/posit-dev/orbital/blob/main/examples/pipeline_xgboost_classifier.py)
+for a scikit-learn pipeline, both with a check against XGBoost's own predictions.
+
 ## Supported Models
 
 orbital currently supports the following models:
@@ -239,6 +305,8 @@ orbital currently supports the following models:
 -   Gradient Boosting Classifier
 -   Multi-Layer Perceptron (scikit-learn `MLPClassifier`/`MLPRegressor`)
 -   Neural Networks (PyTorch, feed-forward architectures)
+-   XGBoost tree models (`xgboost.Booster`, `XGBRegressor`, `XGBClassifier`,
+    `XGBRFRegressor`, `XGBRFClassifier`)
 
 Neural network support, for both frameworks, is limited to feed-forward
 architectures: convolutional, recurrent, attention, and embedding layers
@@ -255,7 +323,7 @@ agents working on the codebase.
 Setup testing environment:
 
 ```bash
-$ uv sync --no-dev --extra test --extra sklearn --extra pytorch
+$ uv sync --no-dev --extra test --extra sklearn --extra pytorch --extra xgboost
 ```
 
 Run Tests:

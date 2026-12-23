@@ -56,8 +56,9 @@ def make_data(n_rows=300, n_classes=None):
     X = X.mask(rng.random(X.shape) < 0.1)
     if n_classes is None:
         return X, 1 / (1 + np.exp(-score.to_numpy()))
+    # Unbalanced classes (90/10, 80/15/5) keep XGBoost's base score away from its balanced 0.5 / zero.
     return X, np.digitize(
-        score, np.quantile(score, np.arange(1, n_classes) / n_classes)
+        score, np.quantile(score, {2: [0.9], 3: [0.8, 0.95]}[n_classes])
     )
 
 
